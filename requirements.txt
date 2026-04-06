@@ -1,0 +1,10 @@
+google-adk==1.14.0
+google-api-python-client
+google-auth
+google-auth-oauthlib
+google-auth-httplib2
+sqlalchemy
+psycopg2-binary
+httpx
+urllib3
+python-dotenv
