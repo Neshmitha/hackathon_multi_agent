@@ -3,10 +3,8 @@ import httpx
 import logging
 from dotenv import load_dotenv
 
-# --- THE ACTUAL FIX FOR SSL HOSTNAME MISMATCH ---
-# httpx (used by the MCP transport) does not respect the global ssl context.
-# We monkey-patch httpx.AsyncClient and httpx.Client to globally disable 
-# certificate verification, which allows the connection despite the hostname mismatch.
+# Disable TLS certificate verification in httpx clients to work around
+# hostname mismatches when connecting to the MCP SSE transport.
 orig_async_init = httpx.AsyncClient.__init__
 def new_async_init(self, *args, **kwargs):
     kwargs['verify'] = False
@@ -19,7 +17,7 @@ def new_sync_init(self, *args, **kwargs):
     orig_sync_init(self, *args, **kwargs)
 httpx.Client.__init__ = new_sync_init
 
-# Suppress insecure request warnings if you want a cleaner console
+# Suppress warnings triggered by disabling TLS verification above.
 import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -29,21 +27,19 @@ from google.adk.tools.tool_context import ToolContext
 from google.adk.tools.mcp_tool import McpToolset 
 from google.adk.tools.mcp_tool.mcp_session_manager import SseServerParams
 
-# --- SETUP ---
 load_dotenv()
 project_id = os.getenv("PROJECT_ID", "hackathon-multi-agent")
 project_number = os.getenv("PROJECT_NUMBER")
 model_name = os.getenv("MODEL", "gemini-2.5-flash")
 
-# --- TOOLS ---
-# --- NATIVE GOOGLE CALENDAR TOOLS (Fallback for 404) ---
+# Fallback to the native Google Calendar API when the MCP endpoint returns 404.
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 import google.auth
 
 def get_calendar_service():
-    """Attempts to get a calendar service using whatever credentials are available."""
-    # 1. Primary: Try to use a Service Account Key file (most reliable for hackathons)
+    """Build a Google Calendar v3 client using available credentials."""
+    # Prefer a local service account key file when available.
     key_path = "service-account-key.json"
     if os.path.exists(key_path):
         try:
@@ -56,7 +52,7 @@ def get_calendar_service():
             print(f"DEBUG: Failed to use key file: {e}")
 
     try:
-        # 2. Fallback: Try to get token from environment variable
+        # Fall back to an explicit OAuth token or the active gcloud CLI session.
         token = os.getenv("GOOGLE_OAUTH_ACCESS_TOKEN")
         if not token:
             token = os.popen('gcloud auth print-access-token').read().strip()
@@ -69,7 +65,7 @@ def get_calendar_service():
         pass
 
     try:
-        # 3. Fallback to ADC
+        # Fall back to Application Default Credentials (e.g., Cloud Run IAM).
         credentials, project = google.auth.default(
             scopes=['https://www.googleapis.com/auth/calendar']
         )
@@ -77,12 +73,12 @@ def get_calendar_service():
     except Exception as e:
         raise Exception(f"Failed to initialize Google Calendar service: {e}")
 
-# --- DATABASE SETUP (Multi-User Persistence) ---
+# Session-scoped persistence for private events and notes.
 from sqlalchemy import create_engine, Column, String, DateTime, Text, Integer
 from sqlalchemy.orm import sessionmaker, declarative_base
 from datetime import datetime
 
-# Using /tmp/ ensures write permissions in Cloud Run ephemeral storage
+# Store SQLite under /tmp so writes succeed in Cloud Run's ephemeral filesystem.
 DATABASE_URL = "sqlite:////tmp/assistant.db"
 engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
@@ -105,18 +101,16 @@ class DBNote(Base):
 
 Base.metadata.create_all(bind=engine)
 
-# --- HELPERS ---
 def get_session_id(tool_context: ToolContext) -> str:
     """Safely extracts a session ID from the ToolContext."""
-    # Try internal invocation context first (common in 1.14.0)
+    # google-adk 1.14.0 stores the session under _invocation_context.
     if hasattr(tool_context, '_invocation_context'):
         return tool_context._invocation_context.session.id
-    # Fallback to session_id if it exists directly
+    # Fall back to direct session_id if exposed by the runtime.
     if hasattr(tool_context, 'session_id'):
         return tool_context.session_id
     return "default_session"
 
-# --- TOOLS ---
 def list_calendar_events(tool_context: ToolContext) -> dict:
     """Lists the events for the current user/session from the database."""
     session_id = get_session_id(tool_context)
@@ -186,8 +180,6 @@ def sync_to_google_calendar(tool_context: ToolContext, summary: str, start_time:
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
-# --- MULTI-AGENT ARCHITECTURE ---
-
 task_specialist = Agent(
     name="task_specialist",
     model=model_name,
@@ -214,19 +206,17 @@ response_formatter = Agent(
     Use emojis and clear bullet points where appropriate."""
 )
 
-# Using SequentialAgent to chain them: task -> format
-# Note: In version 1.14.0, if 'agents' or 'sub_agents' fails, 
-# it might be due to a specific required field or a list-based constructor.
+# Run the specialist before the response formatter to separate tool execution from phrasing.
 try:
     assistant_workflow = SequentialAgent(
         name="assistant_workflow",
         sub_agents=[task_specialist, response_formatter]
     )
 except Exception:
-    # Final fallback if SequentialAgent is too sensitive to field names
+    # Fall back to the specialist directly if SequentialAgent initialization fails on this ADK version.
     assistant_workflow = task_specialist
 
-# Root Coordinator Agent
+# Entry point discovered by the Google ADK runtime (`adk run .` / `adk web`).
 root_agent = Agent(
     name="primary_coordinator",
     model=model_name,
@@ -236,7 +226,3 @@ root_agent = Agent(
     Then, delegating all task requests to the 'assistant_workflow'.""",
     sub_agents=[assistant_workflow]
 )
-
-# --- NOTE ---
-# To run this agent, use the ADK CLI in your terminal:
-# adk run .

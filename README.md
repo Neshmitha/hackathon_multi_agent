@@ -225,7 +225,7 @@ During development, the project explored connecting to a remote Google Calendar 
   - `McpToolset` and `SseServerParams` are imported from `google.adk.tools.mcp_tool` in [`agent.py`](agent.py).
   - Lines 6–25 of `agent.py` monkey-patch `httpx.AsyncClient.__init__` and `httpx.Client.__init__` to set `kwargs['verify'] = False` and disable `urllib3` `InsecureRequestWarning`, addressing an SSL hostname mismatch encountered by the `httpx`-based MCP transport.
 - **Why the native fallback is active:**
-  - As documented in `agent.py` (`# --- NATIVE GOOGLE CALENDAR TOOLS (Fallback for 404) ---`), the MCP endpoint returned `404` during hackathon integration.
+  - As documented in `agent.py` (`# Fallback to the native Google Calendar API when the MCP endpoint returns 404.`), the MCP endpoint returned `404` during hackathon integration.
   - Consequently, `McpToolset` is **not instantiated or attached** to `task_specialist`. Instead, real calendar synchronization is routed through `sync_to_google_calendar()`, which calls Google Calendar API v3 directly via `google-api-python-client`.
 - **Verification Status:**
   - Live Google Calendar API insertion (`calendarId='primary'`) requires valid external credentials (`service-account-key.json` shared with the target calendar, an OAuth access token, or ADC) and has **not** been independently verified in this documentation update.
